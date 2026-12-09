@@ -1,49 +1,117 @@
 # parsesql
-The `parsesql` module implements a high performance SQL file parser. It handles PostgreSQL, MySQL, and SQLite syntax plus the SQL ANSI standard, with strict per-dialect validation.
 
-Unstable API. `lexbase`/`streams` based; `parseSql(Stream|string)` is backward compatible.
+`parsesql` parses SQL in Nim into a tree you can inspect, transform, or print back out. It understands PostgreSQL, MySQL, and SQLite, plus standard SQL.
 
-## Dialects
-Select via `parseSql(..., sqlDriver)` (default: `generic`, accepts all syntax):
-- `pgsql`: `$1` placeholders, `::` casts, `ILIKE`, `DISTINCT ON`, `FETCH FIRST`,
-  `RETURNING`, `ON CONFLICT`, dollar-quoted strings, `OVER` windows.
-- `mysql`: `?` placeholders, backtick idents, `#` comments, `ON DUPLICATE KEY UPDATE`,
-  `REPLACE INTO`, `LIMIT a,b`, `ENGINE=`, `MODIFY/CHANGE COLUMN`, backslash escapes.
-- `sqlite`: `?`/`?NN`/`:name`/`@name`/`$name` placeholders, `[ident]` quoting,
-  `INSERT OR ...`, `ON CONFLICT`, `RETURNING`, `REPLACE INTO`, `LIMIT a,b`,
-  `WITHOUT ROWID`/`STRICT`, `PRAGMA`/`VACUUM`/`ATTACH`.
-- `generic`: union of all features, no strict validation.
-
-Example:
 ```nim
-parseSql("SELECT a FROM t WHERE b = $1", sqlDriver = pgsql)
-parseSql("SELECT * FROM t WHERE x = ?", sqlDriver = mysql)
-parseSql("SELECT * FROM t WHERE x = :n", sqlDriver = sqlite)
+import parsesql
+
+let ast = parseSql("SELECT a FROM t WHERE b = $1", sqlDriver = pgsql)
+echo ast          # print it back out
+echo treeRepr(ast) # look at the tree
 ```
 
-## Features (parity with `openparser/sql`)
-- Strict per-driver validation: placeholders (`$1`, `?`, `:name`, `@name`, `$name`),
-  quotes (backtick, `[]`, `""`), `#` comments, `::`, `ILIKE`, `DISTINCT ON`,
-  `FETCH FIRST`, `RETURNING`, `ON CONFLICT` / `ON DUPLICATE KEY`, `REPLACE INTO`,
-  `LIMIT a,b`, window `OVER`, dollar-quote, `PRAGMA`/`VACUUM`/`ATTACH`.
-- Expressions: `CASE`, `CAST(x AS type)`, `EXISTS (SELECT...)`, `::type`,
-  `IS [NOT]`, `NOT LIKE/ILIKE/IN/BETWEEN`, prefix `NOT/+/-/~`, dotted `a.b.c`, `a.*`,
-  function calls with `DISTINCT`/`ALL`/`*`, JSON ops `->`, `->>`, `#>`, `#>>`.
-- `SELECT`: `WITH [RECURSIVE]`, implicit aliases, `DISTINCT ON`, `FROM` with
-  joins (`INNER/LEFT/RIGHT/FULL/CROSS/NATURAL/OUTER`), `ON`/`USING`,
-  parenthesized join/subquery sources, `WHERE/GROUP BY/HAVING/ORDER BY`,
-  `LIMIT/OFFSET/FETCH/RETURNING`, `UNION/INTERSECT/EXCEPT [ALL|DISTINCT]` chaining.
-- DML: multi-row `VALUES`, `INSERT ... SELECT`, `INSERT OR ...`, upserts,
-  `REPLACE INTO`, `DELETE ... USING/ORDER BY/LIMIT`, `UPDATE ... FROM/ORDER BY/LIMIT`,
-  `RETURNING`.
-- DDL: `CREATE TABLE/TYPE/INDEX/VIEW/SCHEMA`, `IF NOT EXISTS`, named constraints,
-  `ON DELETE/UPDATE`, `DEFERRABLE`, `GENERATED ... AS IDENTITY`, `WITHOUT ROWID`,
-  `STRICT`, `ENGINE=`, `UNIQUE ... WHERE`, `ALTER TABLE ... ADD/DROP/ALTER/RENAME`,
-  MySQL `MODIFY/CHANGE COLUMN`, `DROP ... IF EXISTS ... [CASCADE|RESTRICT]`,
-  `PRAGMA`, `VACUUM`, `ATTACH`.
-- Lexer: `--`/`#`/`/* */` comments, `'...'`, `E'...'`, `B'...'`, `X'...'`,
-  `$tag$...$tag$`, numeric/scientific literals, `?`/`:name`/`@name`/`$1` placeholders.
-- Errors include `filename(line, col)` plus source-line snippet with caret.
+The API is marked unstable, and parsing is built on `lexbase`/`streams`, so both strings and streams work.
+
+## Databases
+
+Pick a driver with `parseSql(..., sqlDriver)`. The default is `generic`, which accepts everything. Choose a real driver and syntax from other databases is rejected instead of silently accepted.
+
+- PostgreSQL (`pgsql`): `$1` placeholders, `::` casts, `ILIKE`, `DISTINCT ON`, `FETCH FIRST n ROWS ONLY`, `RETURNING`, `ON CONFLICT`, dollar-quoted strings, window functions.
+- MySQL (`mysql`): `?` placeholders, backtick identifiers, `#` comments, `ON DUPLICATE KEY UPDATE`, `REPLACE INTO`, `LIMIT offset, count`, `ENGINE=`, `MODIFY/CHANGE COLUMN`, backslash escapes.
+- SQLite (`sqlite`): `?`, `?NN`, `:name`, `@name` and `$name` placeholders, `[bracket]` identifiers, `INSERT OR ...`, `ON CONFLICT`, `RETURNING`, `WITHOUT ROWID`, `STRICT`, `PRAGMA`, `VACUUM`, `ATTACH`.
+- Generic (`generic`, the default): accepts all of the above. Handy when you work with several databases at once.
+
+```nim
+parseSql("SELECT a FROM t WHERE b = $1", sqlDriver = pgsql)
+parseSql("SELECT a FROM t WHERE b = ?", sqlDriver = mysql)
+parseSql("SELECT a FROM t WHERE x = :name", sqlDriver = sqlite)
+```
+
+Using the wrong syntax for the chosen database raises `SqlParseError`:
+
+```nim
+try:
+  discard parseSql("SELECT `a` FROM t", sqlDriver = pgsql)
+except SqlParseError as e:
+  echo e.msg
+```
+
+## What it can parse
+
+Reading data: `SELECT` with joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `NATURAL`), subqueries, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`, set operations (`UNION`, `INTERSECT`, `EXCEPT`), common table expressions (`WITH ...`), window functions (`OVER`), `CASE`, `CAST`, and `EXISTS`.
+
+Writing data: `INSERT` (multi-row `VALUES`, `INSERT ... SELECT`, `INSERT OR ...`), upserts (`ON CONFLICT`, `ON DUPLICATE KEY UPDATE`), `REPLACE INTO`, `UPDATE ... FROM`, `DELETE ... USING`, and `RETURNING` where the database supports it.
+
+Schemas: `CREATE TABLE` (column types, defaults, `NOT NULL`, `UNIQUE`, `PRIMARY KEY`, `FOREIGN KEY`, `CHECK`), `CREATE VIEW`, `CREATE INDEX`, `CREATE SCHEMA`, `ALTER TABLE ... ADD/DROP/ALTER/RENAME`, `DROP ... IF EXISTS`, and the SQLite helpers (`PRAGMA`, `VACUUM`, `ATTACH`).
+
+Text handling: strings (`'...'`, `E'...'`, dollar-quoted), bit and hex literals, numbers including scientific notation, `--` and `/* */` comments, and placeholders for prepared statements.
+
+## More examples
+
+Join with a filter:
+
+```nim
+let ast = parseSql("""
+  SELECT id FROM a
+  JOIN b ON a.id = b.id
+  WHERE a.id IS NOT NULL
+""")
+echo ast
+```
+
+Insert and get the row back (PostgreSQL, SQLite):
+
+```nim
+let ast = parseSql(
+  "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO NOTHING RETURNING a",
+  sqlDriver = pgsql)
+echo ast
+```
+
+A common table expression:
+
+```nim
+let ast = parseSql("WITH c AS (SELECT 1) SELECT * FROM c")
+echo ast
+```
+
+Create a table:
+
+```nim
+let ast = parseSql("""
+  CREATE TABLE IF NOT EXISTS holidays (
+    num_weeks int,
+    happiness text NOT NULL DEFAULT 'happy'
+  )
+""")
+echo ast
+```
+
+Read from a file with a stream:
+
+```nim
+import std/streams
+let s = newFileStream("schema.sql", fmRead)
+defer: s.close()
+let ast = parseSql(s, "schema.sql", sqlDriver = sqlite)
+```
+
+When something fails to parse, the message shows the file, line, column, the offending line, and a caret under the exact token:
+
+```nim
+try:
+  discard parseSql("SELECT a # hello", sqlDriver = pgsql)
+except SqlParseError as e:
+  echo e.msg
+```
+
+## API notes
+
+- `parseSql(input: string, filename = "", considerTypeParams = false, sqlDriver = generic)` parses a string.
+- `parseSql(input: Stream, filename: string, ...)` parses a stream, so large files never have to live in one string.
+- `considerTypeParams = true` keeps column widths such as `VARCHAR(10)` in the tree. By default they are dropped, matching the historical behavior.
+- `renderSql(node, upperCase = false)` (also called via `$node`) prints the tree back to SQL.
+- `treeRepr(node)` prints the tree shape, which is great for debugging.
 
 ## Roadmap
 
@@ -60,20 +128,11 @@ Done:
 
 Still open:
 - [ ] `PRAGMA name(args)` call form (only `PRAGMA name = value` is parsed)
-- [ ] `renderSql` `dialect` parameter for API parity with the reference module
+- [ ] Optional dialect parameter on `renderSql`
 - [ ] `considerTypeParams = false` default drops `(n)` widths (legacy); decide whether to always preserve
-- [ ] Legacy renderer spacing quirks (`a  = 1`, `(id )`) vs reference style; pick one and repin tests
-- [ ] Export granular parse procs (`parseExpression`, `parseCreate`, `parseDrop`, ...) like the reference
-- [ ] `SqlParseError` inherits `ValueError`; reference uses `CatchableError` (compat decision)
+- [ ] Legacy renderer spacing quirks (`a  = 1`, `(id )`); pick one style and repin tests
+- [ ] Export smaller building-block procedures (expressions, `CREATE`/`DROP` helpers)
+- [ ] Decide whether `SqlParseError` should inherit `CatchableError` instead of `ValueError`
 
 Out of scope by design:
-- [ ] `fromSqlFile` / memfiles input (the `lexbase`/`streams` API is kept)
-
-## Usage
-```nim
-import parsesql
-let ast = parseSql("SELECT a FROM t WHERE b = $1", sqlDriver = pgsql)
-echo ast  # renderSql
-echo treeRepr(ast)
-```
-
+- [ ] File-backed parsing without streams (the `lexbase`/`streams` API is kept)
