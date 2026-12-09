@@ -45,6 +45,30 @@ parseSql("SELECT * FROM t WHERE x = :n", sqlDriver = sqlite)
   `$tag$...$tag$`, numeric/scientific literals, `?`/`:name`/`@name`/`$1` placeholders.
 - Errors include `filename(line, col)` plus source-line snippet with caret.
 
+## Roadmap
+
+Done:
+- [x] Dialects `generic`/`pgsql`/`mysql`/`sqlite` with strict per-driver validation
+- [x] Placeholders (`$1`, `?`, `:name`, `@name`, `$name`), quotes, `#` comments, `::` cast
+- [x] `CASE`, `CAST(x AS type)`, `EXISTS (SELECT...)`, `IS [NOT]`, `NOT LIKE/IN/BETWEEN`
+- [x] `WITH [RECURSIVE]`, `UNION`/`INTERSECT`/`EXCEPT` chaining, `DISTINCT ON`, `FETCH FIRST`
+- [x] Window `OVER`, `RETURNING`, `ON CONFLICT` / `ON DUPLICATE KEY`, `REPLACE INTO`, `INSERT OR ...`
+- [x] DDL: views/schemas, `ALTER TABLE`, `DROP ... IF EXISTS ... [CASCADE|RESTRICT]`, `PRAGMA`/`VACUUM`/`ATTACH`
+- [x] Lexer fixes: `B''`/`X''` literals, `#` comment vs `#>` operator disambiguation
+- [x] Errors carry `filename(line, col)` plus source-line snippet with caret
+- [x] `testament all` and `nimble test` green
+
+Still open:
+- [ ] `PRAGMA name(args)` call form (only `PRAGMA name = value` is parsed)
+- [ ] `renderSql` `dialect` parameter for API parity with the reference module
+- [ ] `considerTypeParams = false` default drops `(n)` widths (legacy); decide whether to always preserve
+- [ ] Legacy renderer spacing quirks (`a  = 1`, `(id )`) vs reference style; pick one and repin tests
+- [ ] Export granular parse procs (`parseExpression`, `parseCreate`, `parseDrop`, ...) like the reference
+- [ ] `SqlParseError` inherits `ValueError`; reference uses `CatchableError` (compat decision)
+
+Out of scope by design:
+- [ ] `fromSqlFile` / memfiles input (the `lexbase`/`streams` API is kept)
+
 ## Usage
 ```nim
 import parsesql
